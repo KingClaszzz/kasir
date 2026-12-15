@@ -26,8 +26,17 @@ export async function usdcIn(currency: string): Promise<number> {
   return v;
 }
 
-export async function supportedCurrencies(): Promise<string[]> {
-  return cg<string[]>("/simple/supported_vs_currencies");
+// Hourly USDC price in `currency` over the last `days` (CoinGecko returns hourly up to 90 days).
+export async function usdcHistory(currency: string, days: number): Promise<[number, number][]> {
+  const r = await cg<{ prices: [number, number][] }>(`/coins/usd-coin/market_chart?vs_currency=${currency.toLowerCase()}&days=${days}`);
+  return r.prices;
+}
+
+export function rateAt(history: [number, number][], ms: number): number | null {
+  if (!history.length || ms < history[0][0] - 3_600_000) return null;
+  let best = history[0];
+  for (const p of history) if (Math.abs(p[0] - ms) < Math.abs(best[0] - ms)) best = p;
+  return best[1];
 }
 
 export type Market = {
@@ -57,9 +66,8 @@ type MultiResp = {
 // Onchain market data for up to 30 Solana mints in one call.
 export async function markets(mints: string[]): Promise<Map<string, Market>> {
   const out = new Map<string, Market>();
-  for (let i = 0; i < mints.length; i += 30) {
-    const chunk = mints.slice(i, i + 30);
-    const r = await cg<MultiResp>(`/onchain/networks/solana/tokens/multi/${chunk.join(",")}`);
+  const chunks = Array.from({ length: Math.ceil(mints.length / 30) }, (_, i) => mints.slice(i * 30, i * 30 + 30));
+  for (const r of await Promise.all(chunks.map((c) => cg<MultiResp>(`/onchain/networks/solana/tokens/multi/${c.join(",")}`)))) {
     for (const { attributes: a } of r.data) {
       out.set(a.address, {
         address: a.address,
@@ -75,43 +83,11 @@ export async function markets(mints: string[]): Promise<Map<string, Market>> {
   return out;
 }
 
-export type Info = {
-  image: string | null;
-  mintAuthority: string | null;
-  freezeAuthority: string | null;
-  gtScore: number | null;
-  holders: number | null;
-  top10Pct: number | null;
-};
-
-type InfoResp = {
-  data: {
-    attributes: {
-      image_url: string | null;
-      mint_authority: string | null;
-      freeze_authority: string | null;
-      gt_score: number | null;
-      holders?: { count: number | null; distribution_percentage?: { top_10?: string | number | null } } | null;
-    };
-  };
-};
-
-// Token security and holder data for one Solana mint.
-export async function info(mint: string): Promise<Info> {
-  const r = await cg<InfoResp>(`/onchain/networks/solana/tokens/${mint}/info`);
-  const a = r.data.attributes;
-  const top10 = a.holders?.distribution_percentage?.top_10;
-  return {
-    image: a.image_url && a.image_url !== "missing.png" ? a.image_url : null,
-    mintAuthority: normAuth(a.mint_authority),
-    freezeAuthority: normAuth(a.freeze_authority),
-    gtScore: a.gt_score ?? null,
-    holders: a.holders?.count ?? null,
-    top10Pct: top10 == null ? null : Number(top10),
-  };
-}
-
-function normAuth(v: string | null): string | null {
-  if (!v || v === "no" || v === "null") return null;
-  return v;
+// Wallets that traded this token in its top pool recently, newest first.
+export async function recentTraders(mint: string): Promise<string[]> {
+  const pools = await cg<{ data: { attributes: { address: string } }[] }>(`/onchain/networks/solana/tokens/${mint}/pools`);
+  const pool = pools.data[0]?.attributes.address;
+  if (!pool) return [];
+  const t = await cg<{ data: { attributes: { tx_from_address: string } }[] }>(`/onchain/networks/solana/pools/${pool}/trades`);
+  return [...new Set(t.data.map((d) => d.attributes.tx_from_address))];
 }
