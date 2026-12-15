@@ -1,5 +1,5 @@
 // Thin CoinGecko API client with a short in-memory cache (Demo plan: 30 calls/min).
-const KEY = process.env.COINGECKO_API_KEY ?? "";
+const KEY = (process.env.COINGECKO_API_KEY ?? "").trim().replace(/^["']|["']$/g, ""); // tolerate a pasted key with quotes or spaces
 const PRO = process.env.COINGECKO_PLAN === "pro";
 const BASE = PRO ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
 const HEADER = PRO ? "x-cg-pro-api-key" : "x-cg-demo-api-key";
@@ -10,7 +10,9 @@ const TTL = 60_000;
 async function cg<T>(path: string): Promise<T> {
   const hit = cache.get(path);
   if (hit && Date.now() - hit.at < TTL) return hit.data as T;
-  const res = await fetch(BASE + path, { headers: { accept: "application/json", [HEADER]: KEY } });
+  const res = await fetch(BASE + path, { headers: { accept: "application/json", ...(KEY && { [HEADER]: KEY }) } });
+  if (res.status === 401 || res.status === 403) throw new Error("CoinGecko refused the request: the server's COINGECKO_API_KEY is missing or invalid.");
+  if (res.status === 429) throw new Error("CoinGecko rate limit reached. Try again in a minute.");
   if (!res.ok) throw new Error(`CoinGecko ${res.status} on ${path.split("?")[0]}`);
   const data = (await res.json()) as T;
   cache.set(path, { at: Date.now(), data });

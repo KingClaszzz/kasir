@@ -10,12 +10,12 @@ import { useEffect, useRef, useState } from "react";
 const SAMPLE = { label: "2x Kopi susu, 1x Roti bakar", amount: 56000, currency: "idr" };
 
 function useLiveRate() {
-  const [live, setLive] = useState<{ rate: number; t: number } | null>(null);
+  const [live, setLive] = useState<{ rate: number; t: number } | "failed" | null>(null);
   useEffect(() => {
     fetch("/api/fx?cur=idr&days=1")
       .then((r) => r.json())
-      .then((j) => j.prices?.length && setLive({ rate: j.prices.at(-1)[1], t: Date.now() }))
-      .catch(() => {});
+      .then((j) => setLive(j.prices?.length ? { rate: j.prices.at(-1)[1], t: Date.now() } : "failed"))
+      .catch(() => setLive("failed"));
   }, []);
   return live;
 }
@@ -57,16 +57,29 @@ export function useTilt<T extends HTMLElement>() {
   };
 }
 
+function SampleReceipt({ note }: { note: string }) {
+  return (
+    <div className="receipt">
+      <div className="head"><strong>Warung contoh</strong><span>{note}</span></div>
+      <hr className="cut" />
+      <div className="line"><span>2x Kopi susu</span></div>
+      <div className="line"><span>1x Roti bakar</span></div>
+      <hr className="cut" />
+      <div className="line total"><span>Total</span><span>Rp 56.000</span></div>
+    </div>
+  );
+}
+
 export function HeroStage() {
   const live = useLiveRate();
   const tilt = useTilt<HTMLDivElement>();
-  const bill: BillView | null = live && { label: SAMPLE.label, amount: SAMPLE.amount, cur: SAMPLE.currency, usdc: SAMPLE.amount / live.rate, rate: live.rate, to: "", t: live.t };
+  const bill: BillView | null = live && live !== "failed" ? { label: SAMPLE.label, amount: SAMPLE.amount, cur: SAMPLE.currency, usdc: SAMPLE.amount / live.rate, rate: live.rate, to: "", t: live.t } : null;
   return (
     <div className="stage" {...tilt}>
       {COINS.map((c) => <Coin key={c.sym} {...c} />)}
       <div className="printer" aria-hidden="true" />
       <div className="paper">
-        {bill ? <div className="printing"><Receipt bill={bill} title="Warung contoh" /></div> : <div className="receipt" style={{ minHeight: 360 }} aria-busy="true" />}
+        {bill ? <div className="printing"><Receipt bill={bill} title="Warung contoh" /></div> : live === "failed" ? <div className="printing"><SampleReceipt note="Live rate unavailable right now" /></div> : <div className="receipt" style={{ minHeight: 360 }} aria-busy="true" />}
       </div>
     </div>
   );
@@ -114,7 +127,7 @@ export function LiveDemo() {
       {bill ? (
         <div className="tilt" {...tilt}><div className="printing" key={qs}><Receipt bill={bill} title="Warung contoh" stamp={res?.ok ? "SIMULATED" : undefined} /></div></div>
       ) : (
-        <div className="receipt tilt" {...tilt}><div className="head"><strong>Warung contoh</strong><span>The bill prints when you press pay</span></div><hr className="cut" /><div className="line"><span>2x Kopi susu</span></div><div className="line"><span>1x Roti bakar</span></div><hr className="cut" /><div className="line total"><span>Total</span><span>Rp 56.000</span></div></div>
+        <div className="tilt" {...tilt}><SampleReceipt note="The bill prints when you press pay" /></div>
       )}
       <DryRun getQs={getQs} onResult={setRes} />
     </div>

@@ -2,6 +2,8 @@
 
 A register for small shops in Indonesia. The shop prices in Rupiah, the customer pays with any Solana token they hold, and the shop receives the exact bill in USDC.
 
+Live: https://kasir-three-weld.vercel.app
+
 Built for the Long Tail hackathon (CoinGecko API × Superteam), Consumer Apps track.
 
 ![Kasir landing page](docs/landing.png)
@@ -12,23 +14,68 @@ A warung that wants to take crypto has two bad options today. Ask for USDC, and 
 
 Kasir removes both. The customer scans a QR and pays from whatever is in their wallet. One transaction swaps it on Jupiter and delivers exactly the billed USDC to the shop. Before the customer signs, Kasir checks the swap against CoinGecko market data and refuses tokens where the swap would cost too much or the market is too thin.
 
-## Proof, without spending a cent
+## Evidence
 
-I have no mainnet balance to spend on demos, so every payment can be dry run: Kasir builds the real payment transaction and runs it through Solana mainnet's `simulateTransaction`, signed as a real wallet that recently traded the token (found through CoinGecko's pool trades). Nothing is sent, and the result is what mainnet would do.
+Everything below was produced against Solana mainnet on 15 December 2026 and can be reproduced with the commands shown. I had no mainnet balance for this project, so no payment here was actually sent. Instead, Kasir builds the exact transaction a customer would sign and asks a mainnet RPC node to execute it with `simulateTransaction`, using the live state of the chain at that slot. The signer is a real wallet that traded the token minutes earlier, picked from CoinGecko's recent pool trades and confirmed to hold enough of it. If the simulation succeeds, the same transaction signed by that wallet would have succeeded too.
 
-Output of `scripts/dryrun-smoke.mts`, run on 15 Dec 2026 at slot 481673565, paying a 1.50 USDC bill with BONK to a brand new shop wallet:
+### 1. One bill, paid with three different tokens, lands as the same exact USDC
 
+A Rp 25,000 bill, locked at CoinGecko's rate of 1 USDC = Rp 18,410.56, so the shop is owed 1.357916 USDC. The shop wallet is brand new, so the transaction also has to create its USDC account on the way.
+
+| Token | Customer pays | Cost vs CoinGecko price | Pool liquidity | Verdict | Shop receives | Simulation | Slot |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| BONK | 769,623.28 BONK | +0.10% | $1,250,920 | ok | 1.357916 USDC | success | 481728248 |
+| JUP | 7.494975 JUP | +0.39% | $3,059,342 | ok | 1.357916 USDC | success | 481728250 |
+| WIF | 13.219815 WIF | +0.15% | $2,186,933 | ok | 1.357916 USDC | success | 481728252 |
+
+What this shows:
+
+- **The shop is paid to the last unit.** Whatever the customer spends, the swap is quoted as ExactOut, so the shop's balance rises by exactly 1,357,916 USDC base units in every case. No rounding, no slippage on the shop's side.
+- **The customer is not overcharged.** Kasir values what the customer gives up at CoinGecko's market price and compares it with the bill. Here the extra cost was between 0.10% and 0.39%, which is the swap fee and route spread, well under the 1% caution and 3% refusal limits.
+- **It works for a shop that has never used crypto.** The shop wallet had no USDC account. The same transaction created it, so the shop does not need to prepare anything before the first sale.
+- **Each payment is labelled and traceable.** The transaction carries a memo with the items ("Kasir: 1x Nasi goreng") and a unique reference key, which is how the register later spots the payment on chain and stamps the bill paid.
+
+Reproduce it (needs a CoinGecko Demo key in `.env.local`, moves no funds):
+
+```bash
+npx tsx --env-file=.env.local scripts/evidence.mts
 ```
-quote inAmount 84511412003            (845,114.12 BONK)
-ok: true
-merchantReceived: 1500000n            (exactly 1.500000 USDC)
-payerSpent: 84511412003n
-Program log: Memo (len 16): "Kasir: Kopi susu"
-```
 
-The live site has the same dry run on the landing page and in the register, so you can try it on any bill.
+Each run uses a fresh shop wallet and the current slot, so amounts move a little with the market; the shop's USDC amount always matches the bill.
 
-To be clear about what is staged: the dry runs and the screenshots below use real mainnet state and real wallets, but no payment in them was actually sent. Kasir has no users yet.
+### 2. The checks on a real wallet: what gets offered, what gets refused
+
+The same bill, checked against a public mainnet wallet (`MfDuWeq…GVWa`) that holds 2,622 token accounts, most of them airdrops. Kasir priced the first 90 of them (SOL and USDC first) through CoinGecko in three calls and returned twelve options in 1.3 seconds (with CoinGecko responses already cached; a cold run against the public Solana RPC takes a few seconds more).
+
+| Token | Verdict | Reason shown to the customer |
+| --- | --- | --- |
+| SOL | ok | At CoinGecko's market price. |
+| USDC | ok | Sent as is. No swap. |
+| AVA | ok | 0.10% over CoinGecko's market price. |
+| TRUMP | ok | 0.22% over CoinGecko's market price. |
+| W | ok | 0.39% over CoinGecko's market price. |
+| USDT | ok | 0.40% over CoinGecko's market price. |
+| RENDER | ok | 0.40% over CoinGecko's market price. |
+| AgUc…sT5q | refused | No CoinGecko price, so the swap can't be checked. |
+| CiJ9…pump | refused | No CoinGecko price, so the swap can't be checked. |
+| 2KUq…ZEDE | refused | No CoinGecko price, so the swap can't be checked. |
+| FpAm…ADBg | refused | No CoinGecko price, so the swap can't be checked. |
+| PBTC | refused | You hold 6.5 PBTC, the bill needs 18.23. |
+
+In plain terms: the customer only ever sees choices that are fairly priced and that they can actually afford. Unknown tokens are not guessed at; they are refused with a one-line reason. The same check runs on the live pay page for any wallet, read only, with no connection needed.
+
+### 3. On the live site
+
+- Landing page: press "Pay it with BONK" (or JUP, WIF) to run the same mainnet simulation on a fresh bill, with the result printed on the receipt.
+- Register: charge any amount, then open "Dry run this bill on mainnet" under the QR.
+- Pay page: paste any Solana address into "preview any wallet" to see the checks above for that wallet.
+- The machine-readable endpoints answer directly: `/actions.json` (Blink rules), `/api/pay?…` (Solana Pay and Actions), `/api/options?…&wallet=…` (the checks as JSON).
+
+### What is staged, plainly
+
+- No real payment was made. All payment evidence is mainnet simulation, as described above.
+- The screenshots use real mainnet data but an example shop name and menu.
+- Kasir has no users yet. Nothing in this README claims otherwise.
 
 ## What it does
 
@@ -104,10 +151,11 @@ Open http://localhost:3000, then "Open the register" and paste any Solana addres
 | `SOLANA_RPC` | Optional. The public mainnet RPC works but rate limits the Sales tab; a free Helius or Triton key helps. |
 | `PUBLIC_URL` | Optional. The public base URL, used in QR codes and Blink links. |
 
-Smoke test of a dry-run payment from the command line:
+Command-line checks, both read only:
 
 ```bash
-npx tsx --env-file=.env.local scripts/dryrun-smoke.mts
+npx tsx --env-file=.env.local scripts/evidence.mts      # the tables in Evidence
+npx tsx scripts/dryrun-smoke.mts                         # one BONK payment, no CoinGecko key needed
 ```
 
 ## Limits
